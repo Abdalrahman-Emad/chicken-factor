@@ -1,0 +1,612 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// RESTAURANT & SETTINGS
+// ============================================================================
+
+model Restaurant {
+  id                  String   @id @default(uuid())
+  name                String
+  slug                String   @unique
+  description         String?  @db.Text
+  email               String
+  phone               String
+  address             String   @db.Text
+  logo                String?
+  coverImage          String?
+  isActive            Boolean  @default(true)
+  
+  // Pricing & Policies
+  taxRate             Decimal  @db.Decimal(5, 4) // e.g., 0.0800 for 8%
+  deliveryFee         Decimal  @db.Decimal(10, 2)
+  minimumOrderValue   Decimal  @db.Decimal(10, 2)
+  preparationTime     Int      // Average prep time in minutes
+  
+  // Cancellation policy
+  customerCancellationWindowMinutes Int @default(5)
+  
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relationships
+  categories          Category[]
+  menuItems           MenuItem[]
+  orders              Order[]
+  offers              Offer[]
+  operatingHours      OperatingHours[]
+  admins              Admin[]
+  modifiers           Modifier[]
+
+  @@map("restaurants")
+}
+
+model OperatingHours {
+  id           String      @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  dayOfWeek    DayOfWeek
+  openTime     String      // Format: "HH:MM" e.g., "09:00"
+  closeTime    String      // Format: "HH:MM" e.g., "22:00"
+  
+  // For handling special closures or holidays
+  isClosed     Boolean     @default(false)
+  
+  // For multiple shifts (e.g., lunch & dinner)
+  shiftLabel   String?     // "Lunch", "Dinner", etc.
+  
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@unique([restaurantId, dayOfWeek, openTime]) // Allow multiple shifts per day
+  @@map("operating_hours")
+}
+
+enum DayOfWeek {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+// ============================================================================
+// MENU MANAGEMENT
+// ============================================================================
+
+model Category {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  name         String
+  description  String?    @db.Text
+  displayOrder Int        @default(0)
+  isActive     Boolean    @default(true)
+  
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relationships
+  menuItems    MenuItem[]
+
+  @@unique([restaurantId, name])
+  @@index([restaurantId, displayOrder])
+  @@map("categories")
+}
+
+model MenuItem {
+  id              String     @id @default(uuid())
+  restaurantId    String
+  restaurant      Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  categoryId      String
+  category        Category   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  
+  name            String
+  description     String?    @db.Text
+  price           Decimal    @db.Decimal(10, 2) // Base price
+  image           String?
+  
+  // Availability
+  isAvailable     Boolean    @default(true)
+  
+  // Dietary info
+  isVegetarian    Boolean    @default(false)
+  isVegan         Boolean    @default(false)
+  isGlutenFree    Boolean    @default(false)
+  allergens       String[]   // Array of allergen strings
+  
+  // Timing
+  preparationTime Int?       // Override restaurant default if needed
+  
+  displayOrder    Int        @default(0)
+  
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  // Relationships
+  variants        ItemVariant[]
+  menuItemModifiers MenuItemModifier[] // Join table for global modifiers
+  orderItems      OrderItem[]
+  cartItems       CartItem[]
+
+  @@unique([restaurantId, name])
+  @@index([restaurantId, categoryId])
+  @@index([isAvailable])
+  @@map("menu_items")
+}
+
+model ItemVariant {
+  id            String     @id @default(uuid())
+  menuItemId    String
+  menuItem      MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  
+  name          String     // "Small", "Medium", "Large", "6 pieces", "12 pieces"
+  priceModifier Decimal    @db.Decimal(10, 2) // Amount to add to base price
+  isAvailable   Boolean    @default(true)
+  displayOrder  Int        @default(0)
+  
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  // Relationships
+  orderItems    OrderItem[]
+  cartItems     CartItem[]
+
+  @@index([menuItemId])
+  @@map("item_variants")
+}
+
+// Global modifiers (reusable across menu items)
+model Modifier {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  name         String     // "Extra Spicy", "BBQ Sauce", "Ranch Dip", "No Pickles"
+  price        Decimal    @db.Decimal(10, 2) // Additional cost (can be 0)
+  
+  // Category for organization (optional)
+  category     ModifierCategory?
+  
+  isAvailable  Boolean    @default(true)
+  displayOrder Int        @default(0)
+  
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relationships
+  menuItems    MenuItemModifier[] // Join table
+  orderItemModifiers OrderItemModifier[]
+  cartItemModifiers CartItemModifier[]
+
+  @@unique([restaurantId, name])
+  @@index([restaurantId])
+  @@map("modifiers")
+}
+
+enum ModifierCategory {
+  SAUCE
+  SPICE_LEVEL
+  SIDE
+  EXTRA
+  REMOVAL
+}
+
+// Join table: Which modifiers are available for which menu items
+model MenuItemModifier {
+  id         String   @id @default(uuid())
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  modifierId String
+  modifier   Modifier @relation(fields: [modifierId], references: [id], onDelete: Cascade)
+  
+  createdAt  DateTime @default(now())
+
+  @@unique([menuItemId, modifierId])
+  @@map("menu_item_modifiers")
+}
+
+// ============================================================================
+// USERS & AUTHENTICATION
+// ============================================================================
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  password      String    // Hashed with bcrypt
+  
+  firstName     String
+  lastName      String
+  phone         String
+  
+  isActive      Boolean   @default(true)
+  emailVerified Boolean   @default(false)
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relationships
+  addresses     Address[]
+  orders        Order[]
+  tokens        Token[]
+  cart          Cart?
+
+  @@index([email])
+  @@map("users")
+}
+
+model Address {
+  id                   String   @id @default(uuid())
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  label                String?  // "Home", "Office"
+  street               String
+  city                 String
+  state                String
+  zipCode              String
+  country              String   @default("USA")
+  
+  isDefault            Boolean  @default(false)
+  deliveryInstructions String?  @db.Text
+  
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  // Relationships
+  orders               Order[]
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+model Admin {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  email        String     @unique
+  password     String     // Hashed with bcrypt
+  
+  firstName    String
+  lastName     String
+  role         AdminRole  @default(ADMIN)
+  
+  isActive     Boolean    @default(true)
+  
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relationships
+  statusChanges OrderStatusHistory[]
+  tokens        Token[]
+
+  @@index([email])
+  @@index([restaurantId])
+  @@map("admins")
+}
+
+enum AdminRole {
+  SUPER_ADMIN  // Manages multiple restaurants (future)
+  ADMIN        // Full access to one restaurant
+  STAFF        // Limited access (view orders, update status)
+}
+
+// ============================================================================
+// SHOPPING CART
+// ============================================================================
+
+model Cart {
+  id             String     @id @default(uuid())
+  userId         String     @unique
+  user           User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Applied promo code
+  offerId        String?
+  offer          Offer?     @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  
+  lastActivityAt DateTime   @default(now())
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  // Relationships
+  items          CartItem[]
+
+  @@index([userId])
+  @@index([lastActivityAt])
+  @@map("carts")
+}
+
+model CartItem {
+  id                  String   @id @default(uuid())
+  cartId              String
+  cart                Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  
+  // Menu item reference
+  menuItemId          String
+  menuItem            MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  
+  // Variant (if selected)
+  variantId           String?
+  variant             ItemVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  
+  quantity            Int      @default(1)
+  specialInstructions String?  @db.Text
+  
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relationships
+  modifiers           CartItemModifier[]
+
+  @@index([cartId])
+  @@index([menuItemId])
+  @@map("cart_items")
+}
+
+model CartItemModifier {
+  id         String     @id @default(uuid())
+  cartItemId String
+  cartItem   CartItem   @relation(fields: [cartItemId], references: [id], onDelete: Cascade)
+  
+  modifierId String
+  modifier   Modifier   @relation(fields: [modifierId], references: [id], onDelete: Cascade)
+  
+  createdAt  DateTime   @default(now())
+
+  @@index([cartItemId])
+  @@map("cart_item_modifiers")
+}
+
+enum DiscountType{
+  PERCENTAGE
+  FIXED
+}
+
+// ============================================================================
+// ORDERS
+// ============================================================================
+
+model Order {
+  id              String        @id @default(uuid())
+  restaurantId    String
+  restaurant      Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  
+  // Customer info (nullable userId for guest checkout)
+  userId          String?
+  user            User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  customerName    String
+  customerEmail   String?       // Optional for guest orders
+  customerPhone   String
+  
+  // Order identification
+  orderNumber     String        @unique // "ORD-20260111-0001"
+  
+  // Status & Type
+  status          OrderStatus   @default(PENDING)
+  orderType       OrderType
+  
+  // Payment
+  paymentMethod   PaymentMethod @default(CASH)
+  paymentStatus   PaymentStatus @default(PENDING)
+  
+  // Pricing breakdown
+  subtotal        Decimal       @db.Decimal(10, 2)
+  taxAmount       Decimal       @db.Decimal(10, 2)
+  deliveryFee     Decimal       @db.Decimal(10, 2)
+  discount        Decimal       @db.Decimal(10, 2) @default(0)
+  total           Decimal       @db.Decimal(10, 2)
+  
+  // Special instructions & notes
+  specialInstructions String?   @db.Text
+  
+  // Timing - stored per order
+  scheduledFor           DateTime? // For scheduled orders
+  estimatedPreparationTime Int?     // Minutes, calculated at creation
+  estimatedDeliveryTime  DateTime?
+  actualDeliveryTime     DateTime?
+  
+  // Delivery info (for delivery orders)
+  deliveryAddressId      String?
+  deliveryAddress        Address?  @relation(fields: [deliveryAddressId], references: [id], onDelete: SetNull)
+  deliveryAddressSnapshot Json?    // Snapshot in case address is deleted
+  
+  // Promo
+  offerId         String?
+  offer           Offer?        @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relationships
+  items           OrderItem[]
+  statusHistory   OrderStatusHistory[]
+
+  @@index([restaurantId, createdAt])
+  @@index([status])
+  @@index([orderNumber])
+  @@index([userId])
+  @@map("orders")
+}
+
+enum OrderStatus {
+  PENDING           // Just placed, awaiting confirmation
+  CONFIRMED         // Restaurant accepted
+  PREPARING         // Being cooked
+  READY             // Ready for pickup/delivery
+  OUT_FOR_DELIVERY  // Driver on the way
+  DELIVERED         // Completed successfully
+  CANCELLED         // Cancelled by customer or admin
+}
+
+enum OrderType {
+  DELIVERY
+  PICKUP
+}
+
+enum PaymentMethod {
+  CASH
+  STRIPE  // For future
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+model OrderItem {
+  id                 String     @id @default(uuid())
+  orderId            String
+  order              Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  // Menu item reference
+  menuItemId         String
+  menuItem           MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+  menuItemSnapshot   Json       // Store item details at time of order
+  
+  // Variant (if selected)
+  variantId          String?
+  variant            ItemVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  variantSnapshot    Json?      // Store variant details
+  
+  // Pricing
+  quantity           Int
+  unitPrice          Decimal    @db.Decimal(10, 2) // Price at time of order
+  subtotal           Decimal    @db.Decimal(10, 2) // (unitPrice + variant + modifiers) * quantity
+  
+  // Item-specific instructions
+  specialInstructions String?   @db.Text
+  
+  createdAt          DateTime   @default(now())
+
+  // Relationships
+  modifiers          OrderItemModifier[]
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderItemModifier {
+  id               String     @id @default(uuid())
+  orderItemId      String
+  orderItem        OrderItem  @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  
+  modifierId       String
+  modifier         Modifier   @relation(fields: [modifierId], references: [id], onDelete: Restrict)
+  modifierSnapshot Json       // Store modifier details (name, price)
+  
+  price            Decimal    @db.Decimal(10, 2) // Price at time of order
+  
+  createdAt        DateTime   @default(now())
+
+  @@index([orderItemId])
+  @@map("order_item_modifiers")
+}
+
+// Order status change audit trail
+model OrderStatusHistory {
+  id        String      @id @default(uuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  status    OrderStatus
+  
+  // Who made the change
+  changedById String?
+  changedBy   Admin?    @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  
+  notes     String?     @db.Text
+  createdAt DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
+}
+
+// ============================================================================
+// TOKENS (Email Verification, Password Reset, Refresh Tokens)
+// ============================================================================
+
+model Token {
+  id        String    @id @default(uuid())
+  
+  // For customer tokens
+  userId    String?
+  user      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // For admin tokens
+  adminId   String?
+  admin     Admin?    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  
+  token     String    @unique
+  type      TokenType
+  expiresAt DateTime
+  isUsed    Boolean   @default(false)
+  
+  createdAt DateTime  @default(now())
+  
+  @@index([token])
+  @@index([userId, type])
+  @@index([adminId, type])
+  @@map("tokens")
+}
+
+enum TokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  REFRESH_TOKEN
+}
+
+// ============================================================================
+// PROMOTIONS
+// ============================================================================
+
+model Offer {
+  id                 String       @id @default(uuid())
+  restaurantId       String
+  restaurant         Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  code               String       @unique // "SUMMER20"
+  description        String       @db.Text
+  
+  discountType       DiscountType
+  discountValue      Decimal      @db.Decimal(10, 2)
+  
+  // Conditions
+  minimumOrderValue  Decimal?     @db.Decimal(10, 2)
+  maxDiscountAmount  Decimal?     @db.Decimal(10, 2) // Cap for percentage discounts
+  
+  // Validity
+  validFrom          DateTime
+  validUntil         DateTime
+  
+  // Usage limits
+  usageLimit         Int?         // Total times code can be used
+  usageCount         Int          @default(0)
+  
+  isActive           Boolean      @default(true)
+  
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  // Relationships
+  orders             Order[]
+  carts              Cart[]
+
+  @@index([code])
+  @@index([restaurantId])
+  @@map("offers")
+}
